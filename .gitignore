@@ -1,0 +1,5 @@
+build/
+bbb-hub
+share/
+*.part
+.DS_Store
