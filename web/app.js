@@ -41,6 +41,9 @@
     download: "M12 4v12M7 11l5 5 5-5M5 20h14",
     newFolder: "M3 7V5h6l2 2h10v12H3zM12 11v5M9.5 13.5h5",
     open: "M14 4h6v6M20 4l-9 9M19 14v6H4V5h6",
+    minus: "M5 12h14",
+    plus: "M12 5v14M5 12h14",
+    fit: "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5",
     list: "M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01",
     grid: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z",
     eye: "M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
@@ -171,6 +174,65 @@
     try { localStorage.setItem(key, value); } catch (_) { /* storage is off */ }
   }
 
+  // Zoom and pan for one image inside the stage. scale is relative to the
+  // image's own pixels; x, y move its centre away from the centre of the stage.
+  function createZoom(stage, img, onChange) {
+    let scale = 1;
+    let x = 0;
+    let y = 0;
+    let fitted = true;                 // follow window size until the user zooms
+    const width = () => img.naturalWidth || 300;   // some SVGs have no size
+    const height = () => img.naturalHeight || 150;
+    const fitScale = () => Math.min(1, (stage.clientWidth - 24) / width(), (stage.clientHeight - 24) / height());
+
+    function draw() {
+      const w = width() * scale;
+      const h = height() * scale;
+      // Never drag the picture further than its own edges.
+      const maxX = Math.max(0, (w - stage.clientWidth) / 2);
+      const maxY = Math.max(0, (h - stage.clientHeight) / 2);
+      x = Math.min(maxX, Math.max(-maxX, x));
+      y = Math.min(maxY, Math.max(-maxY, y));
+      img.style.width = w + "px";
+      img.style.height = h + "px";
+      img.style.left = (stage.clientWidth - w) / 2 + x + "px";
+      img.style.top = (stage.clientHeight - h) / 2 + y + "px";
+      const movable = maxX > 0 || maxY > 0;
+      img.classList.toggle("movable", movable);
+      onChange(scale, movable);
+    }
+
+    // Change scale while the point (px, py), measured from the stage centre,
+    // stays over the same spot of the picture.
+    function zoomTo(next, px = 0, py = 0) {
+      const fit = fitScale();
+      next = Math.min(Math.max(8, fit), Math.max(fit, next));
+      x = px - (px - x) * (next / scale);
+      y = py - (py - y) * (next / scale);
+      scale = next;
+      fitted = next === fit;
+      draw();
+    }
+
+    function fit() {
+      scale = fitScale();
+      x = y = 0;
+      fitted = true;
+      draw();
+    }
+
+    fit();
+    return {
+      fit,
+      zoomTo,
+      by: (factor, px, py) => zoomTo(scale * factor, px, py),
+      pan(dx, dy) { x += dx; y += dy; draw(); },
+      toggle(px, py) { if (fitted) zoomTo(Math.max(1, fitScale() * 2.5), px, py); else fit(); },
+      resize() { if (fitted) fit(); else draw(); },
+      isFitted: () => fitted,
+    };
+  }
+
   function mountFiles(root) {
     let cwd = null;          // folder currently listed
     let entries = [];
@@ -249,6 +311,15 @@
         el("div", { class: "viewer-title" }, viewerName, viewerMeta),
         prevButton, nextButton, viewerOpen, viewerDownload),
       stage);
+
+    let zoom = null;          // set while an image is shown
+    const zoomLevel = el("button", { type: "button", class: "btn zoom-level", title: "Actual size", onclick: () => zoom.zoomTo(1) });
+    const zoomBar = el("div", { class: "zoom-bar", hidden: true },
+      button("minus", "Zoom out", { class: "icon-only", onclick: () => zoom.by(1 / 1.4) }),
+      zoomLevel,
+      button("plus", "Zoom in", { class: "icon-only", onclick: () => zoom.by(1.4) }),
+      button("fit", "Fit to screen", { class: "icon-only", onclick: () => zoom.fit() }));
+    viewer.append(zoomBar);
 
     root.append(el("section", {}, crumbs, toolbar, progress, status, listing), dropHint, folderDialog);
     document.body.append(viewer);
@@ -398,6 +469,9 @@
         media.load();
       }
       stage.replaceChildren();
+      stage.classList.remove("image-stage");
+      zoom = null;
+      zoomBar.hidden = true;
     }
 
     function notice(entry, message, offerText) {
@@ -452,18 +526,50 @@
       node.src = downloadUrl(joinPath(cwd, entry.name), true);
     }
 
+    const WEB_COPY = ".web.mp4";   // written by tools/make-web-video.sh
+
+    // Plays the browser-friendly copy of a video when there is one, because
+    // browsers cannot decode some formats (HEVC from phones and drones).
+    function showVideo(entry, useOriginal) {
+      clearStage();
+      const copy = entries.find((e) => e.type === "file" && e.name === entry.name + WEB_COPY);
+      const source = copy && !useOriginal ? copy : entry;
+      const help = "To make a copy that plays, run on your PC:  tools/make-web-video.sh \"" + entry.name + "\"";
+      const video = el("video", { controls: true, autoplay: true, playsinline: true, preload: "metadata" });
+      // Some browsers play only the sound and report no error: no picture size.
+      video.addEventListener("loadedmetadata", () => {
+        if (video.videoWidth || !video.isConnected) return;
+        clearStage();
+        stage.append(notice(entry, "Your browser cannot decode the picture in this video (often HEVC). " + help));
+      });
+      showMedia(source, video, "loadedmetadata", "Your browser cannot play this video. " + help);
+      if (copy) {
+        stage.append(el("div", { class: "media-note" },
+          useOriginal ? "Playing the original." : "Playing the browser-friendly copy.",
+          el("button", { type: "button", class: "btn", onclick: () => showVideo(entry, !useOriginal) },
+            useOriginal ? "Play the copy" : "Play the original")));
+      } else if (!entry.name.endsWith(WEB_COPY)) {
+        stage.append(el("details", { class: "media-note" },
+          el("summary", {}, "No picture?"), el("span", {}, help)));
+      }
+    }
+
     function showPreview(entry) {
       clearStage();
       const kind = kindOf(entry);
       const url = downloadUrl(joinPath(cwd, entry.name), true);
 
       if (kind === "image") {
-        const img = el("img", { alt: entry.name, title: "Click to zoom" });
-        img.addEventListener("click", () => stage.classList.toggle("zoomed"));
+        const img = el("img", { alt: entry.name, draggable: "false" });
+        stage.classList.add("image-stage");
+        img.addEventListener("load", () => {
+          if (!img.isConnected) return;
+          zoomBar.hidden = false;
+          zoom = createZoom(stage, img, (scale) => { zoomLevel.textContent = Math.round(scale * 100) + "%"; });
+        });
         showMedia(entry, img, "load", "This image could not be shown. It may be damaged or in an unsupported format.");
       } else if (kind === "video") {
-        const video = el("video", { controls: true, autoplay: true, playsinline: true, preload: "metadata" });
-        showMedia(entry, video, "loadedmetadata", "Your browser cannot play this video format. Download it and use a media player.");
+        showVideo(entry, false);
       } else if (kind === "audio") {
         const audio = el("audio", { controls: true, autoplay: true, preload: "metadata" });
         showMedia(entry, audio, "loadedmetadata", "Your browser cannot play this audio format.");
@@ -495,7 +601,6 @@
       viewerOpen.href = downloadUrl(joinPath(cwd, entry.name), true);
       // Only these types render on their own; others would just download.
       viewerOpen.hidden = !["image", "video", "audio", "pdf"].includes(kindOf(entry));
-      stage.classList.remove("zoomed");
       const wasHidden = viewer.hidden;
       viewer.hidden = false;
       root.parentElement.querySelector("header").inert = true;
@@ -533,20 +638,77 @@
       if (viewer.hidden) return;
       if (e.key === "Escape") closeViewer();
       else if (["VIDEO", "AUDIO", "PRE"].includes(e.target.tagName)) return;  // arrows seek or scroll
+      else if (zoom && (e.key === "+" || e.key === "=")) zoom.by(1.4);
+      else if (zoom && e.key === "-") zoom.by(1 / 1.4);
+      else if (zoom && e.key === "0") zoom.fit();
+      else if (zoom && !zoom.isFitted() && e.key.startsWith("Arrow")) {   // zoomed: arrows pan
+        e.preventDefault();
+        zoom.pan(e.key === "ArrowLeft" ? 80 : e.key === "ArrowRight" ? -80 : 0,
+                 e.key === "ArrowUp" ? 80 : e.key === "ArrowDown" ? -80 : 0);
+      }
       else if (e.key === "ArrowLeft") step(-1);
       else if (e.key === "ArrowRight") step(1);
     });
 
-    let touchX = null;
-    stage.addEventListener("touchstart", (e) => {
-      const swipeable = e.touches.length === 1 && e.target.tagName === "IMG" && !stage.classList.contains("zoomed");
-      touchX = swipeable ? e.touches[0].clientX : null;
-    }, { passive: true });
-    stage.addEventListener("touchend", (e) => {
-      if (touchX === null) return;
-      const dx = e.changedTouches[0].clientX - touchX;
-      if (Math.abs(dx) > 60) step(dx < 0 ? 1 : -1);
+    // Mouse wheel, drag, double-click or double-tap, pinch and swipe on images.
+    const fromCentre = (cx, cy) => {
+      const box = stage.getBoundingClientRect();
+      return [cx - box.left - box.width / 2, cy - box.top - box.height / 2];
+    };
+    const pointers = new Map();
+    let gesture = null;       // one-finger drag: start point and time
+    let lastTap = null;
+
+    stage.addEventListener("wheel", (e) => {
+      if (!zoom) return;
+      e.preventDefault();
+      const delta = e.deltaY * (e.deltaMode === 1 ? 30 : 1);   // lines -> pixels
+      zoom.by(Math.exp(-delta * (e.ctrlKey ? 0.01 : 0.0015)), ...fromCentre(e.clientX, e.clientY));
+    }, { passive: false });
+
+    stage.addEventListener("pointerdown", (e) => {
+      if (!zoom || e.button !== 0) return;
+      stage.setPointerCapture(e.pointerId);
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      gesture = pointers.size === 1 ? { x: e.clientX, y: e.clientY, time: e.timeStamp } : null;
     });
+
+    stage.addEventListener("pointermove", (e) => {
+      const last = pointers.get(e.pointerId);
+      if (!zoom || !last) return;
+      const now = { x: e.clientX, y: e.clientY };
+      if (pointers.size === 2) {
+        const [other] = [...pointers].filter(([key]) => key !== e.pointerId).map(([, p]) => p);
+        const before = Math.hypot(last.x - other.x, last.y - other.y);
+        const after = Math.hypot(now.x - other.x, now.y - other.y);
+        zoom.pan((now.x - last.x) / 2, (now.y - last.y) / 2);
+        if (before > 0) zoom.by(after / before, ...fromCentre((now.x + other.x) / 2, (now.y + other.y) / 2));
+      } else {
+        zoom.pan(now.x - last.x, now.y - last.y);
+      }
+      pointers.set(e.pointerId, now);
+    });
+
+    function pointerEnd(e) {
+      if (!pointers.delete(e.pointerId) || !zoom || !gesture || e.type === "pointercancel") return;
+      const dx = e.clientX - gesture.x;
+      const moved = Math.hypot(dx, e.clientY - gesture.y);
+      const quick = e.timeStamp - gesture.time < 300;
+      gesture = null;
+      if (moved < 8 && quick) {
+        if (lastTap && e.timeStamp - lastTap.time < 350 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 30) {
+          lastTap = null;
+          zoom.toggle(...fromCentre(e.clientX, e.clientY));
+        } else {
+          lastTap = { x: e.clientX, y: e.clientY, time: e.timeStamp };
+        }
+      } else if (e.pointerType === "touch" && zoom.isFitted() && Math.abs(dx) > 60) {
+        step(dx < 0 ? 1 : -1);
+      }
+    }
+    stage.addEventListener("pointerup", pointerEnd);
+    stage.addEventListener("pointercancel", pointerEnd);
+    new ResizeObserver(() => { if (zoom) zoom.resize(); }).observe(stage);
 
     // ---- upload and new folder ----
 
