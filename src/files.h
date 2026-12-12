@@ -5,7 +5,7 @@
 
 /* The File tab. Routes live under /api/files/ and are dispatched here by action:
  *   GET  list      ?path=DIR
- *   GET  download  ?path=FILE[&inline=1]   (inline only for images)
+ *   GET  download  ?path=FILE[&inline=1]   (inline: image, video, audio, PDF)
  *   POST upload    ?path=DIR&name=NAME     (raw body, Content-Length required)
  *   POST mkdir     ?path=DIR&name=NAME
  */

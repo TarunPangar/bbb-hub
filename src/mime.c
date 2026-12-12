@@ -22,6 +22,22 @@ static const struct {
     { "svg",  "image/svg+xml" },
     { "ico",  "image/x-icon" },
     { "pdf",  "application/pdf" },
+    { "bmp",  "image/bmp" },
+    { "avif", "image/avif" },
+    { "mp4",  "video/mp4" },
+    { "m4v",  "video/mp4" },
+    { "webm", "video/webm" },
+    { "ogv",  "video/ogg" },
+    { "mov",  "video/quicktime" },
+    { "mkv",  "video/x-matroska" },
+    { "mp3",  "audio/mpeg" },
+    { "wav",  "audio/wav" },
+    { "ogg",  "audio/ogg" },
+    { "oga",  "audio/ogg" },
+    { "opus", "audio/ogg" },
+    { "m4a",  "audio/mp4" },
+    { "aac",  "audio/aac" },
+    { "flac", "audio/flac" },
 };
 
 const char *mime_for_ext(const char *ext)

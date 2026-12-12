@@ -69,6 +69,12 @@ static int parse_request(http_req_t *req)
             size_t n = vlen < sizeof req->authorization - 1 ? vlen : sizeof req->authorization - 1;
             memcpy(req->authorization, v, n);
             req->authorization[n] = '\0';
+        } else if (header_is(cur, nlen, "Range")) {
+            /* A value that does not fit is ignored, which sends the whole file. */
+            if (vlen < sizeof req->range) {
+                memcpy(req->range, v, vlen);
+                req->range[vlen] = '\0';
+            }
         } else if (header_is(cur, nlen, "Transfer-Encoding")) {
             return HTTP_ERR_UNSUPPORTED;
         }
@@ -125,6 +131,7 @@ static const char *reason_phrase(int status)
     switch (status) {
     case 200: return "OK";
     case 201: return "Created";
+    case 206: return "Partial Content";
     case 400: return "Bad Request";
     case 401: return "Unauthorized";
     case 403: return "Forbidden";
@@ -134,6 +141,7 @@ static const char *reason_phrase(int status)
     case 411: return "Length Required";
     case 413: return "Payload Too Large";
     case 414: return "URI Too Long";
+    case 416: return "Range Not Satisfiable";
     case 431: return "Request Header Fields Too Large";
     case 500: return "Internal Server Error";
     case 501: return "Not Implemented";

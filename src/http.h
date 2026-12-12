@@ -12,6 +12,7 @@ typedef struct {
     char method[8];
     char target[HTTP_TARGET_MAX];
     char authorization[512];
+    char range[64];             /* raw Range header, empty when absent */
     long long content_length;   /* -1 when the header is absent */
     char buf[HTTP_HEAD_MAX];
     size_t buf_len;             /* bytes received so far */
