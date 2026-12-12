@@ -301,15 +301,42 @@ dialog input { width: 100%; }
 
 .stage { position: relative; display: flex; flex: 1; min-height: 0; overflow: auto; padding: 12px; }
 
-/* margin: auto centres the content and still lets a zoomed image scroll. */
-.stage > img, .stage > video, .stage > audio, .stage > .notice { margin: auto; }
-.stage > img, .stage > video { max-width: 100%; max-height: 100%; min-width: 0; min-height: 0; object-fit: contain; }
-.stage > img {
-  cursor: zoom-in;
+/* margin: auto centres the content and still lets it scroll. */
+.stage > video, .stage > audio, .stage > .notice { margin: auto; }
+.stage > video { max-width: 100%; max-height: 100%; min-width: 0; min-height: 0; object-fit: contain; }
+
+/* Images are placed and sized by createZoom() in app.js. */
+.stage.image-stage { display: block; overflow: hidden; padding: 0; touch-action: none; user-select: none; }
+.image-stage > img {
+  position: absolute;
+  max-width: none;
   background: repeating-conic-gradient(rgba(128, 128, 128, 0.18) 0 25%, transparent 0 50%) 0 0 / 20px 20px;
 }
-.stage.zoomed > img { max-width: none; max-height: none; flex: none; cursor: zoom-out; }
-.stage > video { width: 100%; height: 100%; background: #000; border-radius: 10px; }
+.image-stage > img.movable { cursor: grab; }
+.image-stage > img.movable:active { cursor: grabbing; }
+
+.zoom-bar {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  z-index: 1;
+  display: flex;
+  gap: 6px;
+  padding: 6px;
+  transform: translateX(-50%);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+}
+.zoom-level { min-width: 72px; font-variant-numeric: tabular-nums; }
+
+/* A video, and below it one line about which copy is playing. */
+.stage:has(> video) { flex-direction: column; gap: 8px; }
+.media-note { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px; color: var(--muted); font-size: 13px; }
+details.media-note { display: block; text-align: center; }
+details.media-note span { display: block; word-break: break-all; }
+.stage > video { width: 100%; flex: 1; margin: 0; background: #000; border-radius: 10px; }
 .stage > audio { width: min(520px, 100%); }
 .stage > iframe { width: 100%; height: 100%; border: 0; border-radius: 10px; background: #fff; }
 
