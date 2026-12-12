@@ -1,6 +1,6 @@
 # bbb-hub
 
-A small web app for a BeagleBone Black (or any Linux/macOS machine). The server is written in C using POSIX sockets and threads, and the front end is plain HTML, CSS and JavaScript with no build step. The first tab is **Files**, a browser for a shared folder with download, upload, and new-folder support. More tabs will be added later.
+A small web app for a BeagleBone Black (or any Linux/macOS machine). The server is written in C using POSIX sockets and threads, and the front end is plain HTML, CSS and JavaScript with no build step. The first tab is **Files**, a browser for a shared folder with in-page preview (images, video, audio, PDF, text and code), list and grid views, search, drag-and-drop upload, and new-folder support. More tabs will be added later.
 
 ## Build
 
