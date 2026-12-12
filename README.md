@@ -89,6 +89,10 @@ tools/make-web-video.sh path/to/video.MP4    # or a whole folder
 
 This writes `video.MP4.web.mp4` next to the original, and the viewer plays it in place of the original. The original is not changed, and Download still gives you the original.
 
+## Design
+
+[docs/design.drawio](docs/design.drawio) explains the server, the file preview, video playback and the git flow as flow charts. Open it at [app.diagrams.net](https://app.diagrams.net) or in the draw.io desktop app, then click the purple boxes to move between pages.
+
 ## Adding a tab later
 
 1. Add an entry to `tabs` in `web/app.js` with a `mount(container)` function.
