@@ -1,6 +1,6 @@
 CC     ?= gcc
 CFLAGS ?= -O2
-CFLAGS += -std=c11 -Wall -Wextra -Wno-unused-parameter -D_GNU_SOURCE -Isrc
+CFLAGS += -std=c11 -Wall -Wextra -Wno-unused-parameter -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -Isrc
 LDFLAGS += -pthread
 
 BIN   := bbb-hub

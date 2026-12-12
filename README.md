@@ -69,7 +69,7 @@ All routes are under `/api/files/`. Paths are relative to the shared folder.
 | Method | Route | Purpose |
 |--------|-------|---------|
 | GET | `list?path=DIR` | JSON listing of a folder |
-| GET | `download?path=FILE` | Download a file (`&inline=1` previews images) |
+| GET | `download?path=FILE` | Download a file (`&inline=1` previews images, video, audio and PDF). Supports one `Range` |
 | POST | `upload?path=DIR&name=NAME` | Upload a file; send the raw body with `Content-Length` |
 | POST | `mkdir?path=DIR&name=NAME` | Create a folder |
 
@@ -77,7 +77,7 @@ Safety rules:
 - Every path is resolved with `realpath()`. A request is refused if the real location is outside the shared folder, so `..`, encoded `%2e%2e`, and symlinks that point outside all fail.
 - Names may not start with `.` or contain `/` or `\`. Dotfiles are hidden from listings.
 - Uploads go to a hidden `.name.part` file and are renamed only when complete.
-- HTML and SVG never render inline. Downloads use `Content-Disposition: attachment` and `X-Content-Type-Options: nosniff`.
+- HTML never renders inline. SVG renders inline only with `Content-Security-Policy: sandbox`, so its scripts do not run. Downloads use `Content-Disposition: attachment` and `X-Content-Type-Options: nosniff`.
 
 ## Adding a tab later
 

@@ -190,6 +190,61 @@ static void make_ascii_filename(const char *in, char *out, size_t outsz)
     out[i] = '\0';
 }
 
+/* Parse a run of digits. Returns -1 if there are none or too many. */
+static long long parse_num(const char **s)
+{
+    long long v = 0;
+    int digits = 0;
+    while (isdigit((unsigned char)**s)) {
+        if (++digits > 18)
+            return -1;
+        v = v * 10 + (*(*s)++ - '0');
+    }
+    return digits ? v : -1;
+}
+
+/* Parse a single "bytes=a-b", "bytes=a-" or "bytes=-n" range against a file of
+ * the given size. Returns 1 with first/last set, 0 to send the whole file
+ * (no header, or a form we do not support), -1 if it cannot be satisfied. */
+static int parse_range(const char *h, long long size, long long *first, long long *last)
+{
+    if (strncmp(h, "bytes=", 6) != 0)
+        return 0;
+    const char *p = h + 6;
+    long long a = -1, b = -1;
+    if (*p != '-' && (a = parse_num(&p)) < 0)
+        return 0;
+    if (*p++ != '-')
+        return 0;
+    if (*p != '\0' && ((b = parse_num(&p)) < 0 || *p != '\0'))
+        return 0;
+
+    if (a < 0) {                        /* suffix: the last b bytes */
+        if (b < 0)
+            return 0;
+        if (b == 0 || size == 0)
+            return -1;
+        *first = b < size ? size - b : 0;
+        *last = size - 1;
+        return 1;
+    }
+    if (b >= 0 && b < a)
+        return 0;
+    if (a >= size)
+        return -1;
+    *first = a;
+    *last = (b < 0 || b >= size) ? size - 1 : b;
+    return 1;
+}
+
+/* Types the browser may render in place. HTML is left out on purpose: it would
+ * run scripts on this origin. SVG is allowed but sandboxed by the caller. */
+static int can_show_inline(const char *type)
+{
+    return strncmp(type, "image/", 6) == 0 || strncmp(type, "video/", 6) == 0 ||
+           strncmp(type, "audio/", 6) == 0 || strcmp(type, "application/pdf") == 0;
+}
+
 static void do_download(http_req_t *req, const char *rel, const char *query)
 {
     if (strcmp(req->method, "GET") != 0) {
@@ -218,21 +273,44 @@ static void do_download(http_req_t *req, const char *rel, const char *query)
     const char *dot = strrchr(base, '.');
     const char *type = mime_for_ext(dot ? dot + 1 : NULL);
 
-    /* Inline viewing is limited to raster images. HTML and SVG would run
-     * scripts on this origin, so they always download. */
     char flag[8] = "";
     int want_inline = query_get(query, "inline", flag, sizeof flag) == 0 && strcmp(flag, "1") == 0;
-    int show_inline = want_inline && strncmp(type, "image/", 6) == 0 && strcmp(type, "image/svg+xml") != 0;
+    int show_inline = want_inline && can_show_inline(type);
+    int is_svg = strcmp(type, "image/svg+xml") == 0;
 
     char safe[256];
     make_ascii_filename(base, safe, sizeof safe);
-    char extra[512];
-    snprintf(extra, sizeof extra, "Content-Disposition: %s; filename=\"%s\"\r\n",
-             show_inline ? "inline" : "attachment", safe);
 
-    http_send_head(req->fd, 200, show_inline ? type : "application/octet-stream",
-                   (long long)st.st_size, extra);
-    http_send_fd(req->fd, fd, (long long)st.st_size);
+    long long size = st.st_size, first = 0, last = size - 1;
+    int ranged = parse_range(req->range, size, &first, &last);
+
+    char extra[512];
+    if (ranged < 0) {
+        snprintf(extra, sizeof extra, "Content-Range: bytes */%lld\r\n", size);
+        http_send_error(req->fd, 416, "range not satisfiable", extra);
+        close(fd);
+        return;
+    }
+
+    char content_range[96] = "";
+    if (ranged)
+        snprintf(content_range, sizeof content_range,
+                 "Content-Range: bytes %lld-%lld/%lld\r\n", first, last, size);
+    snprintf(extra, sizeof extra,
+             "Content-Disposition: %s; filename=\"%s\"\r\n"
+             "Accept-Ranges: bytes\r\n%s%s",
+             show_inline ? "inline" : "attachment", safe, content_range,
+             show_inline && is_svg ? "Content-Security-Policy: sandbox\r\n" : "");
+
+    long long length = ranged ? last - first + 1 : size;
+    if (lseek(fd, (off_t)first, SEEK_SET) == (off_t)-1) {
+        close(fd);
+        http_send_error(req->fd, 500, "cannot read file", NULL);
+        return;
+    }
+    if (http_send_head(req->fd, ranged ? 206 : 200,
+                       show_inline ? type : "application/octet-stream", length, extra) == 0)
+        http_send_fd(req->fd, fd, length);
     close(fd);
 }
 
