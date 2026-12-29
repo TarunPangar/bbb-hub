@@ -1,5 +1,6 @@
 #include <arpa/inet.h>
 #include <errno.h>
+#include <ifaddrs.h>
 #include <netinet/in.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -51,6 +52,33 @@ static void *conn_thread(void *arg)
     return NULL;
 }
 
+/* Accept an IPv4 address or an interface name. A name follows the interface
+ * when its address changes, and never falls back to all interfaces. */
+static int resolve_bind(const char *spec, struct in_addr *out)
+{
+    if (inet_pton(AF_INET, spec, out) == 1)
+        return 0;
+
+    struct ifaddrs *list;
+    if (getifaddrs(&list) != 0) {
+        perror("getifaddrs");
+        return -1;
+    }
+    int rc = -1;
+    for (struct ifaddrs *i = list; i; i = i->ifa_next) {
+        if (i->ifa_addr && i->ifa_addr->sa_family == AF_INET && strcmp(i->ifa_name, spec) == 0) {
+            *out = ((struct sockaddr_in *)i->ifa_addr)->sin_addr;
+            rc = 0;
+            break;
+        }
+    }
+    freeifaddrs(list);
+    if (rc != 0)
+        fprintf(stderr, "cannot listen on %s: not an IPv4 address, or an interface "
+                        "that does not exist or has no IPv4 address yet\n", spec);
+    return rc;
+}
+
 int server_run(void)
 {
     int srv = socket(AF_INET, SOCK_STREAM, 0);
@@ -66,8 +94,7 @@ int server_run(void)
     memset(&addr, 0, sizeof addr);
     addr.sin_family = AF_INET;
     addr.sin_port = htons((uint16_t)g_cfg.port);
-    if (inet_pton(AF_INET, g_cfg.bind_addr, &addr.sin_addr) != 1) {
-        fprintf(stderr, "invalid bind address: %s\n", g_cfg.bind_addr);
+    if (resolve_bind(g_cfg.bind_addr, &addr.sin_addr) != 0) {
         close(srv);
         return 1;
     }
@@ -82,9 +109,11 @@ int server_run(void)
         return 1;
     }
 
-    printf("bbb-hub listening on %s:%d\n", g_cfg.bind_addr, g_cfg.port);
+    char ip[INET_ADDRSTRLEN];
+    inet_ntop(AF_INET, &addr.sin_addr, ip, sizeof ip);
+    printf("bbb-hub listening on %s:%d\n", ip, g_cfg.port);
     printf("  share: %s\n  web:   %s\n  auth:  %s\n",
-           g_cfg.share_dir, g_cfg.web_dir, g_cfg.user ? "basic" : "none");
+           g_cfg.share_dir, g_cfg.web_dir, g_cfg.user ? "basic" : "NONE, anyone who can reach this port has full access");
     fflush(stdout);
 
     for (;;) {

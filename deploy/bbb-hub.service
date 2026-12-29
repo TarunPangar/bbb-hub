@@ -1,0 +1,37 @@
+# Installed by deploy/install.sh, which fills in @PREFIX@, @CONFIG@ and @SHARE@.
+[Unit]
+Description=bbb-hub web app
+Wants=network-online.target
+After=network-online.target tailscaled.service
+# Keep retrying: after boot, Tailscale can take a while to get its address.
+StartLimitIntervalSec=0
+
+[Service]
+User=bbb-hub
+Group=bbb-hub
+# Login name, password and listen address. Only root can read this file.
+EnvironmentFile=@CONFIG@
+ExecStart=@PREFIX@/bbb-hub -b ${BBB_BIND} -p ${BBB_PORT} -r @SHARE@ -w @PREFIX@/web
+Restart=on-failure
+RestartSec=5
+# Exit code 2 is a wrong option or a missing password. Retrying cannot fix that.
+RestartPreventExitStatus=2
+
+# The whole file system is read-only for this service, except the share.
+ProtectSystem=strict
+ReadWritePaths=@SHARE@
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
+RestrictNamespaces=yes
+LockPersonality=yes
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target
