@@ -5,6 +5,7 @@
 #include "files.h"
 #include "http.h"
 #include "router.h"
+#include "system.h"
 #include "web.h"
 
 #define AUTH_CHALLENGE "WWW-Authenticate: Basic realm=\"bbb-hub\", charset=\"UTF-8\"\r\n"
@@ -37,6 +38,10 @@ void router_dispatch(http_req_t *req)
 
     if (strncmp(path, "/api/files/", 11) == 0) {
         files_handle(req, path + 11, query);
+        return;
+    }
+    if (strncmp(path, "/api/system/", 12) == 0) {
+        system_handle(req, path + 12);
         return;
     }
     if (strncmp(path, "/api/", 5) == 0) {

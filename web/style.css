@@ -370,6 +370,77 @@ details.media-note span { display: block; word-break: break-all; }
   animation: spin 0.8s linear infinite;
 }
 
+/* ---- system tab ---- */
+
+/* Chart colours: checked for colour-blind separation and contrast on --panel. */
+:root { --series-1: #3b5bdb; --series-2: #d9480f; }
+@media (prefers-color-scheme: dark) {
+  :root { --series-1: #748ffc; --series-2: #e8590c; }
+}
+
+.board { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; }
+.board strong { font-size: 18px; }
+.board span { color: var(--muted); font-size: 14px; }
+
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 12px; }
+.tile, .panel {
+  min-width: 0;
+  padding: 14px 16px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+}
+.tile { display: flex; flex-direction: column; gap: 4px; }
+.tile-label, .tile small { color: var(--muted); font-size: 13px; }
+.tile strong { font-size: 26px; font-weight: 600; line-height: 1.2; }
+
+.meter { height: 6px; margin: 4px 0; overflow: hidden; background: color-mix(in srgb, var(--accent) 18%, var(--panel)); border-radius: 3px; }
+.meter i { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
+.meter.full { background: color-mix(in srgb, var(--danger) 18%, var(--panel)); }
+.meter.full i { background: var(--danger); }
+
+.charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 12px; margin: 12px 0; }
+.panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 16px; margin-bottom: 8px; }
+.panel h2 { margin: 0; font-size: 15px; }
+.legend { display: flex; gap: 14px; color: var(--muted); font-size: 13px; }
+.key { display: inline-block; width: 14px; height: 3px; margin-right: 6px; vertical-align: middle; border-radius: 2px; }
+.key-1 { background: var(--series-1); }
+.key-2 { background: var(--series-2); }
+
+.plot { position: relative; }
+.plot svg { display: block; width: 100%; touch-action: pan-y; }
+.plot text { fill: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.gridline { stroke: var(--border); }
+.baseline, .crosshair { stroke: var(--muted); stroke-opacity: 0.6; }
+.line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.line-1 { stroke: var(--series-1); }
+.line-2 { stroke: var(--series-2); }
+.dot { stroke: var(--panel); stroke-width: 2; }
+.dot-1 { fill: var(--series-1); }
+.dot-2 { fill: var(--series-2); }
+.chart-tip {
+  position: absolute;
+  top: 8px;
+  padding: 6px 10px;
+  font-size: 13px;
+  white-space: nowrap;
+  pointer-events: none;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+}
+.chart-tip small { color: var(--muted); }
+
+.scroll-x { overflow-x: auto; }
+table.stats { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+table.stats th, table.stats td { padding: 6px 16px 6px 0; text-align: left; white-space: nowrap; border-top: 1px solid var(--border); }
+table.stats thead th { color: var(--muted); font-size: 13px; border-top: 0; }
+table.stats tbody th { font-weight: 500; }
+
+.stale .tiles, .stale .panel { opacity: 0.6; }
+
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes fade-in { from { opacity: 0; } }
 

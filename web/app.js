@@ -1,18 +1,21 @@
 "use strict";
 
 (function () {
-  // Tabs. Each tab is { id, label, mount(container) }. mount returns an
-  // optional function(params) that is called every time the URL changes.
+  // Tabs. Each tab is { id, label, mount(container) }. mount runs once, when the
+  // tab is first opened. After that the tab is only hidden and shown, so an
+  // upload keeps going while another tab is open. mount returns an optional
+  // function(params) that is called every time the URL changes while the tab is
+  // open, and with null when the user leaves the tab.
   // To add a tab: write its mount function, add an entry here, and add its
   // /api/<id>/ routes in src/router.c.
   const tabs = [
     { id: "files", label: "Files", mount: mountFiles },
+    { id: "system", label: "System", mount: mountSystem },
   ];
 
   const nav = document.getElementById("tabs");
   const view = document.getElementById("view");
   let currentTab = null;
-  let onRoute = null;
 
   // Build an element. Children are appended as text unless they are Nodes,
   // so server-supplied names are never interpreted as HTML.
@@ -77,14 +80,25 @@
     const [id, query] = location.hash.slice(1).split("?");
     const tab = tabs.find((t) => t.id === id) || tabs[0];
     if (tab !== currentTab) {
+      if (currentTab) {
+        currentTab.panel.hidden = true;
+        if (currentTab.onRoute) currentTab.onRoute(null);
+      }
       currentTab = tab;
       for (const b of nav.querySelectorAll("button")) {
-        b.classList.toggle("active", b.dataset.id === tab.id);
+        const active = b.dataset.id === tab.id;
+        b.classList.toggle("active", active);
+        if (active) b.setAttribute("aria-current", "page");
+        else b.removeAttribute("aria-current");
       }
-      view.replaceChildren();
-      onRoute = tab.mount(view);
+      if (!tab.panel) {
+        tab.panel = el("div", {});
+        view.append(tab.panel);
+        tab.onRoute = tab.mount(tab.panel);
+      }
+      tab.panel.hidden = false;
     }
-    if (onRoute) onRoute(new URLSearchParams(query || ""));
+    if (tab.onRoute) tab.onRoute(new URLSearchParams(query || ""));
   }
 
   for (const tab of tabs) {
@@ -603,7 +617,7 @@
       viewerOpen.hidden = !["image", "video", "audio", "pdf"].includes(kindOf(entry));
       const wasHidden = viewer.hidden;
       viewer.hidden = false;
-      root.parentElement.querySelector("header").inert = true;
+      document.querySelector("header").inert = true;
       root.inert = true;
       document.body.classList.add("viewing");
       showPreview(entry);
@@ -615,7 +629,7 @@
       viewing = null;
       clearStage();
       viewer.hidden = true;
-      root.parentElement.querySelector("header").inert = false;
+      document.querySelector("header").inert = false;
       root.inert = false;
       document.body.classList.remove("viewing");
       if (lastFocus && lastFocus.isConnected) lastFocus.focus();
@@ -785,7 +799,7 @@
     const hasFiles = (e) => e.dataTransfer && e.dataTransfer.types.includes("Files");
     let dragDepth = 0;
     window.addEventListener("dragenter", (e) => {
-      if (!hasFiles(e) || !viewer.hidden) return;
+      if (!hasFiles(e) || !viewer.hidden || root.hidden) return;
       e.preventDefault();
       dragDepth++;
       dropHint.hidden = false;
@@ -799,12 +813,16 @@
       e.preventDefault();         // otherwise the browser opens the file
       dragDepth = 0;
       dropHint.hidden = true;
-      if (viewer.hidden) upload(Array.from(e.dataTransfer.files));
+      if (viewer.hidden && !root.hidden) upload(Array.from(e.dataTransfer.files));
     });
 
     // ---- URL -> page ----
 
     return async function onFilesRoute(params) {
+      if (!params) {            // another tab was opened
+        hideViewer();
+        return;
+      }
       const path = params.get("path") || "";
       const name = params.get("view");
       if (path !== cwd) {
@@ -821,6 +839,266 @@
         hideViewer();
         if (name) setStatus("File not found: " + name, true);
       }
+    };
+  }
+
+  // ---- System tab ----------------------------------------------------------
+
+  const POLL_MS = 2000;
+  const WINDOW_MS = 5 * 60 * 1000;      // history shown in the charts
+  const GAP_MS = 10 * 1000;             // a longer pause breaks the line
+
+  function svg(tag, attrs, ...children) {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [key, value] of Object.entries(attrs || {})) node.setAttribute(key, value);
+    node.append(...children);
+    return node;
+  }
+
+  function formatUptime(ms) {
+    const minutes = Math.floor(ms / 60000);
+    const days = Math.floor(minutes / 1440);
+    const hours = Math.floor(minutes / 60) % 24;
+    if (days) return days + " d " + hours + " h";
+    return hours ? hours + " h " + (minutes % 60) + " min" : minutes + " min";
+  }
+
+  const formatPercent = (value) => Math.round(value) + "%";
+  const formatRate = (value) => formatSize(Math.round(value)) + "/s";
+
+  // Line chart of the last five minutes. series is [{ key, name }], and each
+  // sample is { t, [key]: number }. topFor(max) picks the top of the scale.
+  function createChart(title, series, format, topFor) {
+    const HEIGHT = 170;
+    const PAD = { left: 70, right: 12, top: 10, bottom: 24 };
+    let samples = [];
+    let picked = null;                  // time of the sample under the pointer
+
+    const plot = svg("svg", { height: HEIGHT, tabindex: "0", role: "img" });
+    const tip = el("div", { class: "chart-tip", hidden: true });
+    const legend = series.length > 1
+      ? el("div", { class: "legend" }, ...series.map((s, i) =>
+          el("span", {}, el("i", { class: "key key-" + (i + 1) }), s.name)))
+      : null;
+    const node = el("section", { class: "panel" },
+      el("div", { class: "panel-head" }, el("h2", {}, title), legend),
+      el("div", { class: "plot" }, plot, tip));
+
+    function draw() {
+      const width = plot.clientWidth;
+      if (!width) return;               // hidden tab
+      const w = width - PAD.left - PAD.right;
+      const h = HEIGHT - PAD.top - PAD.bottom;
+      const now = samples.length ? samples[samples.length - 1].t : 0;
+      const top = topFor(Math.max(0, ...samples.flatMap((s) => series.map((c) => s[c.key]))));
+      const px = (t) => PAD.left + w * (1 - (now - t) / WINDOW_MS);
+      const py = (v) => PAD.top + h * (1 - Math.min(v, top) / top);
+
+      const parts = [];
+      const label = (x, y, anchor, text) => svg("text", { x, y, "text-anchor": anchor }, text);
+      for (const part of [0, 0.5, 1]) {
+        const y = py(top * part);
+        parts.push(svg("line", { class: part ? "gridline" : "baseline", x1: PAD.left, x2: width - PAD.right, y1: y, y2: y }));
+        parts.push(label(PAD.left - 8, y + 4, "end", format(top * part)));
+      }
+      parts.push(label(PAD.left, HEIGHT - 6, "start", "5 min ago"));
+      parts.push(label(width - PAD.right, HEIGHT - 6, "end", "now"));
+
+      const sample = picked === null ? null : samples.find((s) => s.t === picked);
+      if (sample) {
+        const x = px(sample.t);
+        parts.push(svg("line", { class: "crosshair", x1: x, x2: x, y1: PAD.top, y2: PAD.top + h }));
+      }
+      series.forEach((s, i) => {
+        let d = "";
+        samples.forEach((point, n) => {
+          const joined = n && point.t - samples[n - 1].t <= GAP_MS;
+          d += (joined ? "L" : "M") + px(point.t).toFixed(1) + " " + py(point[s.key]).toFixed(1);
+        });
+        parts.push(svg("path", { class: "line line-" + (i + 1), d }));
+        const dot = sample || samples[samples.length - 1];
+        if (dot) parts.push(svg("circle", { class: "dot dot-" + (i + 1), cx: px(dot.t), cy: py(dot[s.key]), r: 4 }));
+      });
+      plot.replaceChildren(...parts);
+
+      const last = samples[samples.length - 1];
+      plot.setAttribute("aria-label", title + (last
+        ? ", now " + series.map((s) => s.name + " " + format(last[s.key])).join(", ") : ""));
+
+      tip.hidden = !sample;
+      if (sample) {
+        const ago = Math.round((now - sample.t) / 1000);
+        tip.replaceChildren(
+          el("small", {}, ago ? ago + " s ago" : "now"),
+          ...series.map((s, i) => el("div", {},
+            el("i", { class: "key key-" + (i + 1) }), el("strong", {}, format(sample[s.key])), " " + s.name)));
+        // Sit beside the crosshair, on the side that has room.
+        const x = px(sample.t);
+        tip.style.left = x < width / 2 ? x + 12 + "px" : "auto";
+        tip.style.right = x < width / 2 ? "auto" : width - x + 12 + "px";
+      }
+    }
+
+    function pick(sample) {
+      picked = sample ? sample.t : null;
+      draw();
+    }
+    function pickAt(e) {
+      if (!samples.length) return;
+      const box = plot.getBoundingClientRect();
+      const share = (e.clientX - box.left - PAD.left) / (box.width - PAD.left - PAD.right);
+      const t = samples[samples.length - 1].t - (1 - share) * WINDOW_MS;
+      pick(samples.reduce((a, b) => (Math.abs(b.t - t) < Math.abs(a.t - t) ? b : a)));
+    }
+    plot.addEventListener("pointermove", pickAt);
+    plot.addEventListener("pointerdown", pickAt);
+    plot.addEventListener("pointerleave", () => pick(null));
+    plot.addEventListener("blur", () => pick(null));
+    plot.addEventListener("keydown", (e) => {
+      if (!samples.length || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
+      e.preventDefault();
+      const at = samples.findIndex((s) => s.t === picked);
+      const from = at < 0 ? samples.length : at;
+      const to = from + (e.key === "ArrowLeft" ? -1 : 1);
+      pick(samples[Math.min(samples.length - 1, Math.max(0, to))]);
+    });
+    window.addEventListener("resize", draw);
+
+    return { node, update(next) { samples = next; draw(); } };
+  }
+
+  function mountSystem(root) {
+    let active = false;         // this tab is the one on screen
+    let timer = null;
+    let polling = false;
+    let previous = null;        // last raw reply, to turn counters into rates
+    let history = [];           // { t, cpu, rx, tx }
+
+    const title = el("strong", {}, "Connecting…");
+    const detail = el("span", {});
+    const status = el("div", { class: "status", role: "status" });
+    const tiles = el("div", { class: "tiles" });
+    const cpuChart = createChart("CPU use", [{ key: "cpu", name: "CPU" }], formatPercent, () => 100);
+    const netChart = createChart("Network traffic",
+      [{ key: "rx", name: "Received" }, { key: "tx", name: "Sent" }], formatRate,
+      (max) => { let top = 1024; while (top < max) top *= 2; return top; });
+    const netRows = el("tbody", {});
+    const netTable = el("section", { class: "panel" },
+      el("div", { class: "panel-head" }, el("h2", {}, "Network interfaces")),
+      el("div", { class: "scroll-x" }, el("table", { class: "stats" },
+        el("thead", {}, el("tr", {}, ...["Name", "Address", "Receiving", "Sending", "Received since boot", "Sent since boot"]
+          .map((t) => el("th", { scope: "col" }, t)))),
+        netRows)));
+    root.append(el("div", { class: "board" }, title, detail), status, tiles,
+      el("div", { class: "charts" }, cpuChart.node, netChart.node), netTable);
+
+    // share (0 to 1) adds a bar, which turns red with a text label when nearly full.
+    function tile(label, value, note, share) {
+      const full = share >= 0.9;
+      const bar = share === undefined ? null
+        : el("div", { class: "meter" + (full ? " full" : ""), "aria-hidden": "true" }, el("i", {}));
+      if (bar) bar.firstChild.style.width = Math.min(100, share * 100) + "%";
+      return el("div", { class: "tile" }, el("span", { class: "tile-label" }, label),
+        el("strong", {}, value), bar, el("small", {}, (full ? "⚠ Almost full · " : "") + note));
+    }
+
+    function usageTile(label, item, extra) {
+      const share = item.total ? item.used / item.total : 0;
+      return tile(label, formatPercent(share * 100),
+        formatSize(item.used) + " of " + formatSize(item.total) + (extra || ""), share);
+    }
+
+    function show(now) {
+      const t = now.uptime_ms;
+      const restarted = previous && t < previous.uptime_ms;
+      if (restarted) history = [];
+      const dt = previous ? t - previous.uptime_ms : 0;
+      const usable = dt > 0 && dt <= GAP_MS;
+
+      let cpu = null;
+      const rates = new Map();
+      if (usable) {
+        const ticks = now.cpu.total - previous.cpu.total;
+        cpu = ticks > 0 ? Math.min(100, Math.max(0, 100 * (now.cpu.busy - previous.cpu.busy) / ticks)) : 0;
+        const point = { t, cpu, rx: 0, tx: 0 };
+        for (const n of now.net) {
+          const old = previous.net.find((p) => p.name === n.name);
+          if (!old) continue;
+          // A counter goes back to zero when an interface is re-created.
+          const rate = (key) => Math.max(0, n[key] - old[key]) * 1000 / dt;
+          rates.set(n.name, { rx: rate("rx"), tx: rate("tx") });
+          // Tailscale traffic also passes through the real interface, so the
+          // chart leaves tunnels out to avoid counting it twice.
+          if (/^(tailscale|tun|wg|docker|br-|veth)/.test(n.name)) continue;
+          point.rx += rates.get(n.name).rx;
+          point.tx += rates.get(n.name).tx;
+        }
+        history.push(point);
+      }
+      history = history.filter((p) => t - p.t <= WINDOW_MS);
+      previous = now;
+
+      title.textContent = now.host;
+      detail.textContent = [now.model, "Linux " + now.kernel, now.arch].filter(Boolean).join(" · ");
+      tiles.replaceChildren(...[
+        tile("CPU", cpu === null ? "…" : formatPercent(cpu),
+          now.cpu.cores + (now.cpu.cores === 1 ? " core" : " cores") + (now.cpu.mhz ? " · " + now.cpu.mhz + " MHz" : "")),
+        tile("Load", now.load[0].toFixed(2), now.load[1].toFixed(2) + " over 5 min · " + now.load[2].toFixed(2) + " over 15 min"),
+        usageTile("Memory", now.mem, now.mem.swap_used ? " · " + formatSize(now.mem.swap_used) + " swap" : ""),
+        ...now.disks.map((d) => usageTile(d.name, d)),
+        now.temp && tile("Temperature", (now.temp.milli_c / 1000).toFixed(0) + " °C", "hottest sensor: " + now.temp.sensor),
+        tile("Uptime", formatUptime(t), "since the last boot"),
+      ].filter(Boolean));
+      netRows.replaceChildren(...now.net.map((n) => {
+        const rate = rates.get(n.name);
+        return el("tr", {}, el("th", { scope: "row" }, n.name), el("td", {}, n.ip || "–"),
+          el("td", {}, rate ? formatRate(rate.rx) : "…"), el("td", {}, rate ? formatRate(rate.tx) : "…"),
+          el("td", {}, formatSize(n.rx)), el("td", {}, formatSize(n.tx)));
+      }));
+      cpuChart.update(history);
+      netChart.update(history);
+    }
+
+    async function poll() {
+      if (polling) return;
+      polling = true;
+      clearTimeout(timer);
+      const started = Date.now();
+      try {
+        const abort = new AbortController();
+        const limit = setTimeout(() => abort.abort(), 8000);
+        let now;
+        try {
+          const res = await fetch("/api/system/stats", { cache: "no-store", signal: abort.signal });
+          if (!res.ok) throw new Error(await errorMessage(res));
+          now = await res.json();
+        } finally {
+          clearTimeout(limit);
+        }
+        show(now);
+        status.textContent = "";
+        status.className = "status";
+        root.classList.remove("stale");
+      } catch (err) {
+        status.textContent = "No answer from the board" +
+          (previous ? ", so these numbers are old" : "") + ". Trying again. (" + err.message + ")";
+        status.className = "status error";
+        root.classList.add("stale");
+      }
+      polling = false;
+      if (active && !document.hidden) timer = setTimeout(poll, Math.max(0, POLL_MS - (Date.now() - started)));
+    }
+
+    // Poll only while someone is looking, to spare the board.
+    function sync() {
+      clearTimeout(timer);
+      if (active && !document.hidden) poll();
+    }
+    document.addEventListener("visibilitychange", sync);
+
+    return function onSystemRoute(params) {
+      active = params !== null;
+      sync();
     };
   }
 
