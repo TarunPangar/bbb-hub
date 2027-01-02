@@ -268,7 +268,9 @@
     // ---- page ----
 
     const status = el("div", { class: "status", role: "status" });
-    const progress = el("progress", { max: "100", value: "0", hidden: true });
+    const progress = el("progress", { max: "100", value: "0", "aria-label": "Upload progress" });
+    const uploadBar = el("div", { class: "upload-bar", hidden: true }, progress,
+      el("button", { type: "button", class: "btn", onclick: () => stopUpload && stopUpload() }, "Stop"));
     const crumbs = el("nav", { class: "crumbs", "aria-label": "Current folder" });
     const listing = el("div", {});
 
@@ -335,7 +337,7 @@
       button("fit", "Fit to screen", { class: "icon-only", onclick: () => zoom.fit() }));
     viewer.append(zoomBar);
 
-    root.append(el("section", {}, crumbs, toolbar, progress, status, listing), dropHint, folderDialog);
+    root.append(el("section", {}, crumbs, toolbar, uploadBar, status, listing), dropHint, folderDialog);
     document.body.append(viewer);
 
     function setStatus(message, isError) {
@@ -726,33 +728,98 @@
 
     // ---- upload and new folder ----
 
-    function uploadOne(dir, file, label) {
+    const STALL_MS = 25 * 1000;       // the server drops a silent connection after 20 s
+    const TRIES = 3;                  // per file, while the server is answering
+
+    let uploading = false;
+    let stopUpload = null;            // stops the running upload
+
+    // One attempt. Errors with .final set would fail the same way again.
+    function uploadOne(dir, file, signal, onPercent) {
       return new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
+        let stall = null;
+        const alive = () => {
+          clearTimeout(stall);
+          stall = setTimeout(() => { xhr.abort(); done(new Error("the connection stalled")); }, STALL_MS);
+        };
+        const stop = () => { xhr.abort(); done(new Error("stopped")); };
+        function done(err) {
+          clearTimeout(stall);
+          signal.removeEventListener("abort", stop);
+          if (err) reject(err);
+          else resolve();
+        }
+        signal.addEventListener("abort", stop);
         xhr.open("POST", "/api/files/upload?path=" + encodeURIComponent(dir) +
                          "&name=" + encodeURIComponent(file.name));
         xhr.upload.onprogress = (e) => {
-          if (e.lengthComputable) {
-            const percent = Math.round((100 * e.loaded) / e.total);
-            progress.value = percent;
-            setStatus(label + " " + file.name + " (" + percent + "%)");
-          }
+          alive();
+          if (e.lengthComputable && e.total) onPercent((100 * e.loaded) / e.total);
         };
         xhr.onload = () => {
           if (xhr.status >= 200 && xhr.status < 300) {
-            resolve();
-          } else {
-            let message = String(xhr.status);
-            try { message = JSON.parse(xhr.responseText).error || message; } catch (_) { /* keep status */ }
-            reject(new Error(message));
+            done();
+            return;
           }
+          let message = String(xhr.status);
+          try { message = JSON.parse(xhr.responseText).error || message; } catch (_) { /* keep status */ }
+          const err = new Error(message);
+          // 400 can also mean that the connection broke halfway.
+          err.final = xhr.status > 400 && xhr.status < 500;
+          done(err);
         };
-        xhr.onerror = () => reject(new Error("network error"));
+        xhr.onerror = () => done(new Error("network error"));
+        alive();
         xhr.send(file);
       });
     }
 
-    let uploading = false;
+    function pause(ms, signal) {
+      return new Promise((resolve) => {
+        const end = () => { clearTimeout(timer); signal.removeEventListener("abort", end); resolve(); };
+        const timer = setTimeout(end, ms);
+        signal.addEventListener("abort", end);
+      });
+    }
+
+    async function serverAnswers() {
+      const abort = new AbortController();
+      const limit = setTimeout(() => abort.abort(), 5000);
+      try {
+        await fetch("/api/system/stats", { cache: "no-store", signal: abort.signal });
+        return true;
+      } catch (_) {
+        return false;
+      } finally {
+        clearTimeout(limit);
+      }
+    }
+
+    // Upload one file, and keep going through a lost connection: a phone drops
+    // off WiFi when it sleeps. Waiting for the server does not use up a try.
+    async function uploadWithRetry(dir, file, signal, label, onPercent) {
+      try {
+        await file.slice(0, 1).arrayBuffer();
+      } catch (_) {
+        throw new Error("the browser could not read this file");
+      }
+      for (let attempt = 1; ; attempt++) {
+        try {
+          await uploadOne(dir, file, signal, onPercent);
+          return;
+        } catch (err) {
+          if (signal.aborted || err.final) throw err;
+          while (!(await serverAnswers())) {
+            if (signal.aborted) throw err;
+            setStatus(label + " connection lost. The upload continues when it is back.", true);
+            await pause(3000, signal);
+          }
+          if (signal.aborted || attempt >= TRIES) throw err;
+          await pause(1000, signal);
+        }
+      }
+    }
 
     async function upload(files) {
       if (!files.length || cwd === null) return;
@@ -762,23 +829,50 @@
       }
       uploading = true;
       const dir = cwd;              // the user may browse away while this runs
+      // Files already here with the same name and size are skipped, so picking
+      // the same photos again only sends the missing ones.
+      const have = new Map(entries.filter((e) => e.type === "file").map((e) => [e.name, e.size]));
+      const abort = new AbortController();
+      stopUpload = () => abort.abort();
       progress.value = 0;
-      progress.hidden = false;
-      let failure = null;
-      for (let i = 0; i < files.length; i++) {
+      uploadBar.hidden = false;
+      let sent = 0;
+      let skipped = 0;
+      const failed = [];
+      for (let i = 0; i < files.length && !abort.signal.aborted; i++) {
+        const file = files[i];
+        if (have.get(file.name) === file.size) {
+          skipped++;
+          continue;
+        }
+        const label = "Uploading " + (i + 1) + "/" + files.length + ":";
+        const onPercent = (percent) => {
+          progress.value = (100 * i + percent) / files.length;
+          setStatus(label + " " + file.name + " (" + Math.round(percent) + "%)");
+        };
+        onPercent(0);
         try {
-          await uploadOne(dir, files[i], "Uploading " + (i + 1) + "/" + files.length + ":");
+          await uploadWithRetry(dir, file, abort.signal, label, onPercent);
+          have.set(file.name, file.size);
+          sent++;
         } catch (err) {
-          failure = "Upload of " + files[i].name + " failed: " + err.message;
-          break;
+          // One bad file must not stop the rest.
+          if (!abort.signal.aborted) failed.push(file.name + " (" + err.message + ")");
         }
       }
       uploading = false;
-      progress.hidden = true;
+      stopUpload = null;
+      uploadBar.hidden = true;
       if (cwd === dir) await load(dir);
-      if (failure) setStatus(failure, true);
-      else setStatus("Uploaded " + files.length + " file(s).");
+      const parts = [(abort.signal.aborted ? "Stopped. " : "") + "Uploaded " + sent + " of " + files.length + " file(s)"];
+      if (skipped) parts.push(skipped + " already here");
+      if (failed.length) {
+        parts.push(failed.length + " failed: " + failed.slice(0, 3).join(", ") + (failed.length > 3 ? " and more" : ""));
+      }
+      setStatus(parts.join(" · "), failed.length > 0);
     }
+
+    window.addEventListener("beforeunload", (e) => { if (uploading) e.preventDefault(); });
 
     async function makeFolder(name) {
       if (!name || cwd === null) return;

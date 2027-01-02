@@ -6,6 +6,7 @@ A small home hub for the BeagleBone Black: one C program that serves a web page 
 - Browse a shared folder in list or grid view, with search and sorting
 - Preview images, video, audio, PDF, text and code in the page
 - Upload by button or drag and drop, create folders, and seek in videos (HTTP `Range`)
+- Uploads of many files continue after a lost connection, and skip files that are already there
 
 **System tab**
 - Live CPU, load, memory, storage, temperature and uptime
@@ -186,7 +187,7 @@ All routes are under `/api/files/`. Paths are relative to the shared folder.
 Safety rules for files:
 - Every path is resolved with `realpath()`. A request is refused if the real location is outside the shared folder, so `..`, encoded `%2e%2e`, and symlinks that point outside all fail.
 - Names may not start with `.` or contain `/` or `\`. Dotfiles are hidden from listings.
-- Uploads go to a hidden `.name.part` file and are renamed only when complete.
+- Uploads go to a hidden `.part` file and are renamed only when complete.
 - HTML never renders inline. SVG renders inline only with `Content-Security-Policy: sandbox`, so its scripts do not run. Downloads use `Content-Disposition: attachment` and `X-Content-Type-Options: nosniff`.
 
 ## Videos that do not play

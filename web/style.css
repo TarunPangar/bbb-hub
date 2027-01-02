@@ -142,6 +142,7 @@ input[type="search"], input[type="text"] {
 .search { flex: 1; min-width: 160px; }
 
 progress { width: 100%; height: 6px; accent-color: var(--accent); }
+.upload-bar { display: flex; align-items: center; gap: 12px; }
 
 .status { min-height: 1.5em; margin-bottom: 6px; color: var(--muted); font-size: 14px; }
 .status.error { color: var(--danger); }

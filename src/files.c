@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,7 +19,7 @@
 
 #define MAX_ENTRIES   5000
 #define UPLOAD_CHUNK  65536
-#define NAME_MAX_LEN  200   /* leaves room for the ".name.part" temp name */
+#define NAME_MAX_LEN  200   /* leaves room for the ".name.PID-N.part" temp name */
 
 enum { KIND_FILE, KIND_DIR, KIND_LINK, KIND_OTHER };
 
@@ -30,6 +31,7 @@ typedef struct {
 } entry_t;
 
 static char share_real[PATH_MAX];
+static atomic_uint upload_seq;     /* makes each temp file name unique */
 
 int files_init(const char *share_dir)
 {
@@ -156,7 +158,8 @@ static void do_list(http_req_t *req, const char *rel)
         n++;
     }
     closedir(d);
-    qsort(ents, n, sizeof *ents, cmp_entries);
+    if (n)
+        qsort(ents, n, sizeof *ents, cmp_entries);
 
     sbuf_t sb;
     sb_init(&sb);
@@ -341,10 +344,13 @@ static void do_upload(http_req_t *req, const char *rel, const char *query)
     }
 
     /* Write to a hidden temp file, then rename, so a failed upload never
-     * leaves a half-written file under the real name. */
+     * leaves a half-written file under the real name. The temp name is unique
+     * because a retry can arrive while the broken first attempt still waits for
+     * its timeout, and that one deletes its temp file when it ends. */
     char final_path[PATH_MAX], tmp_path[PATH_MAX];
     if (snprintf(final_path, sizeof final_path, "%s/%s", dir, name) >= (int)sizeof final_path ||
-        snprintf(tmp_path, sizeof tmp_path, "%s/.%s.part", dir, name) >= (int)sizeof tmp_path) {
+        snprintf(tmp_path, sizeof tmp_path, "%s/.%s.%ld-%u.part", dir, name,
+                 (long)getpid(), atomic_fetch_add(&upload_seq, 1)) >= (int)sizeof tmp_path) {
         http_send_error(fd, 400, "file name too long", NULL);
         return;
     }
@@ -354,7 +360,7 @@ static void do_upload(http_req_t *req, const char *rel, const char *query)
         return;
     }
 
-    int out = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644);
+    int out = open(tmp_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0644);
     if (out < 0) {
         http_send_error(fd, 500, "cannot create file", NULL);
         return;
